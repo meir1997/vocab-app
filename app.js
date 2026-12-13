@@ -150,7 +150,6 @@ function setBand(b) {
 const rec = w => progress[w] || { r: 0, w: 0, s: 0, next: 0 };
 function markWord(word, ok) {
   const p = rec(word); const now = Date.now();
-  if (!ok && !isLearning(p)) p.queuedAt = now;
   if (ok) { p.r++; p.s++; p.next = now + INTERVALS[Math.min(p.s - 1, INTERVALS.length - 1)] * DAY; }
   else { p.w++; p.s = 0; p.next = now; }
   p.last = now; // cycle order: the word answered longest ago returns first
@@ -223,7 +222,7 @@ function skipUnadmittedQuestions() {
   const active = new Set(activeLearning().map(item => item.w));
   while (session.queue[session.index]) {
     const word = session.queue[session.index].w;
-    if (active.has(word) || (!isAttempted(progress[word]) && active.size < LEARNING_LIMIT)) break;
+    if (active.size < LEARNING_LIMIT || active.has(word)) break;
     session.queue.splice(session.index, 1);
     removed = true;
   }
@@ -1265,7 +1264,7 @@ function setWordKnown(item, known) {
     // Unmarking a learned word is additive, never a quiz mistake: the u flag
     // suppresses the learned status (word returns to practice, due now) while
     // every answer count and the streak stay exactly as they were.
-    if (isLearned(p)) p.queuedAt = now;
+    if (isLearned(p) && learningCount() >= LEARNING_LIMIT) p.queuedAt = now;
     p.u = 1; p.next = now;
   }
   p.last = now; // sync tiebreaker: most recently touched record wins
@@ -1280,7 +1279,7 @@ function setWordUnknown(item, unknown) {
   const p = rec(item.w), now = Date.now();
   if (unknown) {
     if (!isAttempted(p)) progress[item.w] = { r: 0, w: 0, s: 0, u: 1, last: now };
-    else { if (isLearned(p)) p.queuedAt = now; p.u = 1; p.next = now; p.last = now; progress[item.w] = p; }
+    else { if (isLearned(p) && learningCount() >= LEARNING_LIMIT) p.queuedAt = now; p.u = 1; p.next = now; p.last = now; progress[item.w] = p; }
   } else {
     if (!isAttempted(p)) delete progress[item.w];
     else { delete p.u; p.last = now; progress[item.w] = p; }
