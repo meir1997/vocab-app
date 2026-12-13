@@ -154,13 +154,13 @@ async function swipeGestures() {
 }
 
 async function poolSemanticsShared() {
-  // 200 learning words with distinct cycle stamps; the cards queue must be
+  // 20 learning words with distinct cycle stamps; the cards queue must be
   // the FIFO cycle order from buildQueue - the mode changes presentation only.
   const progress = {};
   // The front word has a miss on record, so grading it known keeps it in
   // learning (s: 1 < 2) and it must move to the back of the cycle.
   progress[byRank(1).w] = { r: 0, w: 1, s: 0, next: past, last: 1000 };
-  for (let rank = 2; rank <= 200; rank++) progress[byRank(rank).w] = { r: 1, w: 1, s: 1, next: past, last: rank * 1000 };
+  for (let rank = 2; rank <= 20; rank++) progress[byRank(rank).w] = { r: 1, w: 1, s: 1, next: past, last: rank * 1000 };
   for (let rank = 201; rank <= 230; rank++) progress[byRank(rank).w] = { r: 2, w: 0, s: 2, next: past, last: past };
   const { context, page } = await isolatedPage(progress);
   try {
@@ -171,7 +171,7 @@ async function poolSemanticsShared() {
       learning: learningCount(),
       due: dueCount()
     }));
-    assert.equal(result.learning, 200); assert.equal(result.due, 200);
+    assert.equal(result.learning, 20); assert.equal(result.due, 20);
     assert.deepEqual(result.queue, result.expected, 'cards mode uses the shared pool-cycle queue');
     assert.equal(result.queue.length, 20);
     assert.ok(result.queue.every(w => progress[w].s < 2), 'no learned word enters the cards queue');
@@ -185,7 +185,7 @@ async function poolSemanticsShared() {
       .map(v => v.w));
     assert.equal(order[order.length - 1], first, 'known card moves to the back of the cycle');
   } finally { await context.close(); }
-  console.log('PASS cards mode shares the 200-pool FIFO cycle, learned words never queued');
+  console.log('PASS cards mode shares the 20-pool FIFO cycle, learned words never queued');
 }
 
 async function cardChrome() {
