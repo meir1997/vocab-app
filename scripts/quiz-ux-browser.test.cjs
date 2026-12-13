@@ -276,6 +276,52 @@ async function flashcardWordStaysOneLine() {
   console.log('PASS flashcard words fit one line inside the content box at 390px and 320px (incl. gamekeeper report case)');
 }
 
+// A physical iPhone played the Web Audio tone but its speech engine was silent.
+// Exercise the real bundled MP3, decoder and output graph, including book #163.
+async function iphoneWordPlayback() {
+  const { page, context } = await newPage();
+  try {
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'userAgent', { value: 'Mozilla/5.0 (iPhone) AppleWebKit' });
+      window.deviceCalls = [];
+      Object.defineProperty(window, 'speechSynthesis', { value: {
+        getVoices: () => [], speak: u => window.deviceCalls.push(u.text), resume() {},
+      } });
+      window.played = [];
+      const start = AudioBufferSourceNode.prototype.start;
+      AudioBufferSourceNode.prototype.start = function (...args) {
+        window.played.push({ seconds: this.buffer.duration,
+          audible: this.buffer.getChannelData(0).some(x => Math.abs(x) > .1) });
+        return start.apply(this, args);
+      };
+    });
+    await seedQuestion(page, 'choice', ['rib', 'right']);
+    await page.locator('#speakBtn').click();
+    await page.waitForFunction(() => window.played.length === 1, null, { timeout: 5000 });
+    const [first] = await page.evaluate(() => window.played);
+    assert.ok(first.audible && first.seconds > .2 && first.seconds < 2);
+    assert.deepEqual(await page.evaluate(() => window.deviceCalls), []);
+    assert.equal(await page.evaluate(() => audioCtx.state), 'running');
+    await page.evaluate(() => { speak('right'); speak('rib'); });
+    await page.waitForFunction(() => window.played.length === 2);
+    await page.waitForFunction(() => wordSource === null);
+    assert.deepEqual(await page.evaluate(() => window.played), [first, first], 'only latest clip plays');
+    await page.evaluate(() => { document.getElementById('speechTestBtn').click(); });
+    await page.waitForFunction(() => window.played.length === 3);
+    assert.match(await page.locator('#speechDiagnostics').textContent(), /word audio started.*phoenix/);
+    assert.equal(await page.evaluate(() => stats.attempts), 0);
+    await page.route('**/audio/v1/*.json', route => route.abort());
+    await page.evaluate(() => { wordPacks.clear(); speak('rib'); });
+    await page.waitForFunction(() => window.deviceCalls.length === 1);
+    await page.evaluate(() => speak('He broke a rib in the fall.'));
+    assert.deepEqual(await page.evaluate(() => window.deviceCalls), ['rib', 'He broke a rib in the fall.']);
+    await page.unroute('**/audio/v1/*.json');
+    await page.evaluate(() => speak('rib'));
+    await page.waitForFunction(() => window.played.length === 4);
+  } finally { await context.close(); }
+  console.log('PASS iPhone word audio: real MP3, latest tap, settings, missing pack, sentence and retry');
+}
+
 // iPhone speaker regression (user reports, 26.10 and 18.11): iOS WebKit
 // allows the first utterance only synchronously inside the tap. The app must
 // speak immediately when the queue is idle; only an active utterance uses the
@@ -752,6 +798,7 @@ async function homeModeChoices() {
   await simpleWordCardAndLongWords();
   await flashcardWordStaysOneLine();
   await speakerPlaysWord();
+  await iphoneWordPlayback();
   await speechDiagnosticsPanel();
   await preservedLearningRules();
   await libraryCategoryPicker();
