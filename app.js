@@ -288,6 +288,7 @@ function selectSyncAccount(uid) {
   activeUID = uid; save('fw.activeUID', uid);
   save(K.progress, progress); save(K.settings, settings); save(K.stats, stats); save(K.bands, bands);
   save('fw.pending', dirty); save('fw.revision', localRevision);
+  stopWordAudio();
   session.active = false;
   $('quizCard').classList.add('hidden'); $('summary').classList.add('hidden'); $('practiceHome').classList.remove('hidden');
   applySettingsToUI(); refreshHome(); renderLibrary();
@@ -533,6 +534,7 @@ function renderReviewBadge(item) {
   badge.setAttribute('aria-hidden', String(!reviewing));
 }
 function showQuestion() {
+  stopWordAudio();
   skipUnadmittedQuestions();
   const item = session.queue[session.index];
   if (!item) return finishSession();
@@ -803,6 +805,7 @@ function renderAnswerFeedback(item) {
   if (content.example) box.append(example);
 }
 function finishSession(early) {
+  stopWordAudio();
   session.active = false;
   $('quizCard').classList.add('hidden'); $('summary').classList.remove('hidden');
   const total = session.correct + session.wrong;
@@ -1398,6 +1401,92 @@ function closeDetails() {
 function advanceWhenReady(fn, delay) {
   setTimeout(() => { if (sheetOpen) pendingAdvance = fn; else fn(); }, delay);
 }
+// Some iPhones report successful speech events without producing sound.
+// Decode a bundled MP3 through the same Web Audio path as the test tone.
+// Each versioned pack is fetched on demand and cached by the service worker.
+const wordPacks = new Map();
+let wordSource = null, speechRequest = 0;
+function preferWordAudio() {
+  return /iPhone|iPad|iPod/.test(navigator.userAgent)
+    || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+    || !window.speechSynthesis;
+}
+function loadWordPack(rank) {
+  const number = Math.floor((rank - 1) / 200);
+  if (wordPacks.has(number)) return wordPacks.get(number);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6000);
+  const pending = fetch('audio/v1/' + number + '.json', { signal: controller.signal })
+    .then(response => {
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      return response.json();
+    })
+    .catch(error => {
+      if (wordPacks.get(number) === pending) wordPacks.delete(number);
+      throw error;
+    })
+    .finally(() => clearTimeout(timeout));
+  // Bound in-memory copies even when browsing the entire library.
+  if (wordPacks.size >= 4) wordPacks.delete(wordPacks.keys().next().value);
+  wordPacks.set(number, pending);
+  return pending;
+}
+function stopWordAudio() {
+  speechRequest++;
+  clearTimeout(speakTimer);
+  if (wordSource) {
+    wordSource.stop();
+    wordSource = null;
+  }
+}
+async function playWordAudio(ctx, text, rank, request, diagnostic) {
+  const pack = await loadWordPack(rank);
+  if (request !== speechRequest) return;
+  if (typeof pack[text] !== 'string') throw new Error('Missing word');
+  const bytes = Uint8Array.from(atob(pack[text]), ch => ch.charCodeAt(0));
+  const buffer = await ctx.decodeAudioData(bytes.buffer);
+  if (request !== speechRequest) return;
+  if (ctx.state === 'interrupted' || ctx.state === 'suspended') {
+    await resumeAudioContext(ctx);
+    if (request !== speechRequest) return;
+  }
+  const source = ctx.createBufferSource();
+  source.buffer = buffer;
+  source.connect(ctx.destination);
+  source.onended = () => {
+    source.disconnect();
+    if (wordSource === source) {
+      wordSource = null;
+      if (diagnostic) updateSpeechDiagnostics('word audio ended');
+    }
+  };
+  source.start();
+  wordSource = source;
+  if (diagnostic) updateSpeechDiagnostics('word audio started', text);
+}
+function speak(text, diagnostic = false) {
+  stopWordAudio();
+  // The settings test is available even while the vocabulary is loading.
+  const rank = rankOf.get(text) || (diagnostic && text === 'phoenix' ? 10103 : 0);
+  if (rank && preferWordAudio()) {
+    // Resume synchronously during the gesture, before waiting for network or decode.
+    const ctx = ensureAudioContext();
+    if (ctx && ctx.decodeAudioData && ctx.createBufferSource) {
+      const request = speechRequest;
+      if (window.speechSynthesis?.speaking || window.speechSynthesis?.pending) speechSynthesis.cancel();
+      if (diagnostic) updateSpeechDiagnostics('word audio requested', text);
+      playWordAudio(ctx, text, rank, request, diagnostic).catch(error => {
+        if (request !== speechRequest) return;
+        updateSpeechDiagnostics('word audio unavailable', error.message);
+        showToast('קובץ השמע לא זמין. מנסה להשמיע בקול המכשיר.');
+        speakWithDevice(text, diagnostic);
+      });
+      return;
+    }
+  }
+  speakWithDevice(text, diagnostic);
+}
+
 // iOS WebKit lets the first utterance start only synchronously inside the
 // tap; a timer after the tap is treated as autoplay. Speak immediately when
 // the queue is idle. When a previous utterance is active, cancel first and
@@ -1424,9 +1513,9 @@ function preferredEnglishVoice() {
   }
 }
 try { if ('speechSynthesis' in window) speechSynthesis.getVoices(); } catch {}
-function speak(text, diagnostic = false) {
+function speakWithDevice(text, diagnostic) {
   try {
-    if (!('speechSynthesis' in window)) return;
+    if (!window.speechSynthesis) { showToast('הקראה אינה זמינה במכשיר זה'); return; }
     promoteAudioPlayback();
     clearTimeout(speakTimer);
     const say = () => {
@@ -1678,6 +1767,10 @@ $('goalSelect').addEventListener('change', e => { settings.goal = Number(e.targe
 $('lengthSelect').addEventListener('change', e => { settings.length = e.target.value === 'all' ? 'all' : Number(e.target.value); persist(); refreshHome(); });
 $('modeSelect').addEventListener('change', e => { settings.mode = e.target.value; $('sortScopeGroup').classList.toggle('hidden', settings.mode !== 'sort'); persist(); refreshHome(); });
 $('soundToggle').addEventListener('change', e => { soundOn = e.target.checked; try { localStorage.setItem('fw.sound', soundOn ? '1' : '0'); } catch {} if (soundOn) playSound('good'); });
+if (preferWordAudio()) {
+  $('speechTestBtn').textContent = 'השמעת הקלטה';
+  $('speechDiagnostics').textContent = 'הקלטות המילים יורדות בקבוצות לפי הצורך. בהשמעה הראשונה של כל קבוצה דרוש חיבור לאינטרנט.';
+}
 $('speechTestBtn').addEventListener('click', () => {
   updateSpeechDiagnostics('speech test tap');
   speak('phoenix', true);
