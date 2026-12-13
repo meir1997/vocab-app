@@ -1,5 +1,5 @@
 // Learning-pool cycle rules (user request, 25.10): learned words are never
-// queued again; before the 200-word pool fills, sessions are new words only;
+// queued again; before the 20-word pool fills, new words fill vacancies;
 // once full, the pool cycles least-recently-answered first and every answer
 // moves a word to the back. Isolated synthetic state, no Firebase.
 'use strict';
@@ -53,7 +53,7 @@ const learnedDueRec = () => ({ r: 2, w: 0, s: 2, next: past, last: past });
 
 async function noRepeatsBeforePoolFills() {
   const progress = {};
-  for (let rank = 1; rank <= 50; rank++) progress[byRank(rank).w] = learningRec(rank);
+  for (let rank = 1; rank <= 10; rank++) progress[byRank(rank).w] = learningRec(rank);
   for (let rank = 51; rank <= 80; rank++) progress[byRank(rank).w] = learnedDueRec();
   const { context, page } = await isolatedPage(progress);
   try {
@@ -61,26 +61,26 @@ async function noRepeatsBeforePoolFills() {
       const queue = buildQueue();
       return {
         length: queue.length,
-        allFresh: queue.every(item => !isAttempted(progress[item.w])),
-        allBook: queue.every(item => isBookWord(item)),
+        allFresh: queue.filter(item => !isAttempted(progress[item.w])).length === 10,
+        allBook: queue.slice(0, 10).every(item => isBookWord(item)),
         due: dueCount(),
         learned: learnedCount(),
         learning: learningCount()
       };
     });
-    assert.equal(result.length, 20, 'session fills with 20 new words');
-    assert.ok(result.allFresh, 'no attempted word repeats before the pool fills');
+    assert.equal(result.length, 20, 'session fills with 10 new words and 10 reviews');
+    assert.ok(result.allFresh, 'new words fill only the available slots');
     assert.ok(result.allBook, 'the unsorted book series is admitted before band-gated words');
     assert.equal(result.due, 0, 'nothing counts as due during ramp-up');
     assert.equal(result.learned, 30);
-    assert.equal(result.learning, 50);
+    assert.equal(result.learning, 10);
   } finally { await context.close(); }
-  console.log('PASS before 200 in learning: book words first, no repeats, nothing due');
+  console.log('PASS before 20 in learning: book words first, only free slots filled, nothing due');
 }
 
 async function fullPoolCyclesInOrder() {
   const progress = {};
-  for (let rank = 1; rank <= 200; rank++) progress[byRank(rank).w] = rank % 2 ? missedRec(rank) : learningRec(rank);
+  for (let rank = 1; rank <= 20; rank++) progress[byRank(rank).w] = rank % 2 ? missedRec(rank) : learningRec(rank);
   for (let rank = 301; rank <= 310; rank++) progress[byRank(rank).w] = learnedDueRec();
   const { context, page } = await isolatedPage(progress);
   try {
@@ -95,22 +95,22 @@ async function fullPoolCyclesInOrder() {
         orderMatches: JSON.stringify(order) === JSON.stringify(expected),
         noLearned,
         secondStartsWithFormerSecond: second[0] === expected[1],
-        answeredWordAbsent: !second.includes(order[0]),
+        answeredWordAbsent: second.at(-1) === order[0],
         due: dueCount()
       };
     });
     assert.ok(result.orderMatches, 'first session is the 20 least-recently-answered pool words, in order');
     assert.ok(result.noLearned, 'learned words never enter the queue');
     assert.ok(result.secondStartsWithFormerSecond, 'the next session continues the cycle in order');
-    assert.ok(result.answeredWordAbsent, 'an answered word moves to the back (word 1 returns only after word 200)');
-    assert.equal(result.due, 200, 'while cycling, the whole pool counts as due');
+    assert.ok(result.answeredWordAbsent, 'an answered word moves to the back (word 1 returns only after word 20)');
+    assert.equal(result.due, 20, 'while cycling, the whole pool counts as due');
   } finally { await context.close(); }
-  console.log('PASS at 200: FIFO cycle, answer to the back, learned words excluded');
+  console.log('PASS at 20: FIFO cycle, answer to the back, learned words excluded');
 }
 
 async function graduationRefillsWithNewWords() {
   const progress = {};
-  for (let rank = 1; rank <= 200; rank++) progress[byRank(rank).w] = learningRec(rank);
+  for (let rank = 1; rank <= 20; rank++) progress[byRank(rank).w] = learningRec(rank);
   const { context, page } = await isolatedPage(progress);
   try {
     const result = await page.evaluate(() => {
@@ -121,15 +121,15 @@ async function graduationRefillsWithNewWords() {
       return {
         learnedNow,
         length: second.length,
-        allFresh: second.every(item => !isAttempted(progress[item.w])),
+        allFresh: second.filter(item => !isAttempted(progress[item.w])).length === 1,
         graduatedAbsent: !second.some(item => item.w === first[0]),
         learning: learningCount()
       };
     });
     assert.ok(result.learnedNow, 'second consecutive correct answer graduates the word');
-    assert.equal(result.learning, 199, 'pool drops below the cap');
+    assert.equal(result.learning, 19, 'pool drops below the cap');
     assert.equal(result.length, 20);
-    assert.ok(result.allFresh, 'below the cap the session is new words again, not early repeats');
+    assert.ok(result.allFresh, 'one graduation admits exactly one new word');
     assert.ok(result.graduatedAbsent, 'the graduated word is never queued again');
   } finally { await context.close(); }
   console.log('PASS graduation: learned word exits for good, freed slot takes new words');
