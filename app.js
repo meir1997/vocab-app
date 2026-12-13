@@ -19,7 +19,7 @@ let stats = readJSON(K.stats, { days: {}, attempts: 0, correct: 0 });
 const BAND_SIZE = 100;
 const BAND_MIN_ANSWERS = 10;   // answers needed in the window before evaluating
 const BAND_WINDOW = 10;        // rolling window of recent in-band answers
-const LEARNING_LIMIT = 200;    // max words in the learning state at once
+const LEARNING_LIMIT = 20;    // max words in the learning state at once
 const BAND_ADVANCE = 0.7;      // at least 70% (7 of 10) advances
 let bands = Object.assign({ current: 1, recent: [] }, readJSON(K.bands, {}));
 let rankOf = new Map();        // word -> rank, built when vocab loads
@@ -150,6 +150,7 @@ function setBand(b) {
 const rec = w => progress[w] || { r: 0, w: 0, s: 0, next: 0 };
 function markWord(word, ok) {
   const p = rec(word); const now = Date.now();
+  if (!ok && !isLearning(p)) p.queuedAt = now;
   if (ok) { p.r++; p.s++; p.next = now + INTERVALS[Math.min(p.s - 1, INTERVALS.length - 1)] * DAY; }
   else { p.w++; p.s = 0; p.next = now; }
   p.last = now; // cycle order: the word answered longest ago returns first
@@ -169,7 +170,14 @@ const isAttempted = p => !!p && (p.r + p.w) > 0;
 // correct answers are still required. Derive this from the unchanged history.
 const isLearned = p => isAttempted(p) && !p.u && p.s >= (p.w === 0 ? 1 : 2);
 const isLearning = p => isAttempted(p) && !isLearned(p);
-const learningCount = () => Object.values(progress).filter(isLearning).length;
+// Membership is independent of last-answer time. Old and merged progress
+// keeps every record, including streaks for words waiting beyond the limit.
+function learningCandidates() {
+  return vocab.filter(v => isLearning(progress[v.w]))
+    .sort((a, b) => (progress[a.w].queuedAt || 0) - (progress[b.w].queuedAt || 0) || a.r - b.r);
+}
+const activeLearning = () => learningCandidates().slice(0, LEARNING_LIMIT);
+const learningCount = () => activeLearning().length;
 // Sort-mode "don't know" writes a classification, not a learning record: the
 // word stays out of the capped learning pool until capped practice admits it.
 const isClassifiedUnknown = p => !!p && p.u > 0 && (p.r + p.w) === 0;
@@ -197,44 +205,25 @@ function buildQueue() {
   if (settings.mode === 'sort') {
     return buildSortQueue(settings.sortScope);
   }
-  // Learned words are never queued again; their records stay, they simply
-  // leave the rotation. Before the learning pool fills, sessions introduce
-  // new words only - nothing repeats, and classified "don't know" words keep
-  // waiting outside the pool (user rule, 26.10: a marked word returns only
-  // once there are 200 words in learning). Book priority is everywhere: the
-  // whole book series precedes every regular word. Band gating and
-  // advancement for regular words are unchanged - book answers never count
-  // toward band windows, so this is priority, not a level jump.
-  const pool = vocab.filter(v => isLearning(progress[v.w]));
-  const classified = vocab.filter(v => isClassifiedUnknown(progress[v.w]))
-    .sort((a, b) => ((progress[a.w].last || 0) - (progress[b.w].last || 0)) || a.r - b.r);
-  const classifiedBook = classified.filter(isBookWord);
-  const classifiedRegular = classified.filter(v => !isBookWord(v));
-  if (pool.length >= LEARNING_LIMIT) {
-    // Full pool: practice admits the waiting classified words first (book
-    // classified ahead of regular classified, oldest classification first),
-    // then cycles the pool in order: the word answered longest ago returns
-    // first, and every answer moves a word to the back of the cycle.
-    pool.sort((a, b) => ((progress[a.w].last || 0) - (progress[b.w].last || 0)) || a.r - b.r);
-    const cycling = classifiedBook.concat(classifiedRegular, pool);
-    const want = settings.length === 'all' ? cycling.length : settings.length;
-    return cycling.slice(0, want);
-  }
-  const bookFresh = vocab.filter(v => !progress[v.w] && isBookWord(v)).sort((a, b) => a.r - b.r);
+  const oldest = (a, b) => (progress[a.w].last || 0) - (progress[b.w].last || 0) || a.r - b.r;
+  const pool = activeLearning().sort(oldest);
+  const slots = LEARNING_LIMIT - pool.length;
+  const want = settings.length === 'all' ? LEARNING_LIMIT : settings.length;
+  if (!slots) return pool.slice(0, want);
+  const waiting = vocab.filter(v => isClassifiedUnknown(progress[v.w]))
+    .sort((a, b) => Number(isBookWord(b)) - Number(isBookWord(a)) || oldest(a, b));
+  const book = vocab.filter(v => !progress[v.w] && isBookWord(v)).sort((a, b) => a.r - b.r);
   const fresh = vocab.filter(v => !progress[v.w] && !isBookWord(v) && inCurrentBand(v));
-  let combined = bookFresh.concat(fresh);
-  // Only when there is genuinely nothing new left to introduce do waiting
-  // classified words fill sessions early.
-  if (!combined.length) combined = classifiedBook.concat(classifiedRegular);
-  const want = settings.length === 'all' ? combined.length : settings.length;
-  return shuffle(combined.slice(0, want));
+  const added = waiting.concat(shuffle(book.slice(0, slots)), shuffle(fresh.slice(0, slots))).slice(0, slots);
+  return added.concat(pool).slice(0, want);
 }
 function skipUnadmittedQuestions() {
-  if (settings.mode === 'sort') return; // sorting never skips ungraded words
+  if (settings.mode === 'sort') return;
   let removed = false;
-  // Admitted classified words are part of the session, not unadmitted new
-  // words: the full-pool skip never removes them.
-  while (session.queue[session.index] && !isAttempted(progress[session.queue[session.index].w]) && !isClassifiedUnknown(progress[session.queue[session.index].w]) && learningCount() >= LEARNING_LIMIT) {
+  const active = new Set(activeLearning().map(item => item.w));
+  while (session.queue[session.index]) {
+    const word = session.queue[session.index].w;
+    if (active.has(word) || (!isAttempted(progress[word]) && active.size < LEARNING_LIMIT)) break;
     session.queue.splice(session.index, 1);
     removed = true;
   }
@@ -964,10 +953,11 @@ function renderLevelPath() {
 }
 function renderLearningNote() {
   const el = $('learningNote'); if (!el) return;
-  const n = learningCount();
+  const total = learningCandidates().length;
+  const n = Math.min(total, LEARNING_LIMIT);
   const full = n >= LEARNING_LIMIT;
   el.textContent = full
-    ? `בלמידה: ${n}/${LEARNING_LIMIT} · המכסה מלאה, מילים חדשות ייכנסו רק אחרי שמילים ייצאו מהלמידה`
+    ? `בלמידה: ${n}/${LEARNING_LIMIT} · המכסה מלאה, כל מילה שיוצאת מפנה מקום למילה אחת${total > n ? ` · בתור: ${total - n}` : ''}`
     : `בלמידה: ${n}/${LEARNING_LIMIT} מילים`;
   el.classList.toggle('full', full);
 }
@@ -1095,7 +1085,10 @@ function categoryItems() {
 function filteredVocab() {
   let items = categoryItems();
   if (libStatus === 'not-learned') items = items.filter(v => !isLearned(rec(v.w)));
-  else if (libStatus === 'learning') items = items.filter(v => isLearning(progress[v.w]));
+  else if (libStatus === 'learning') {
+    const active = new Set(activeLearning().map(v => v.w));
+    items = items.filter(v => active.has(v.w));
+  }
   else if (libStatus === 'unknown') items = items.filter(v => !!rec(v.w).u);
   else if (libStatus === 'learned') items = items.filter(v => isLearned(rec(v.w)));
   if (!libFilter) return items;
@@ -1190,8 +1183,9 @@ function renderWordSheetState() {
   const classified = isClassifiedUnknown(rec(wordSheetItem.w));
   const marked = !!rec(wordSheetItem.w).u;
   state.textContent = known ? 'מסומנת כידועה'
+    : isAttempted(rec(wordSheetItem.w)) && !activeLearning().some(v => v.w === wordSheetItem.w) ? 'ממתינה למקום בלמידה'
     : isAttempted(rec(wordSheetItem.w)) ? (marked ? 'בתהליך למידה · מסומנת כלא ידועה' : 'בתהליך למידה')
-    : classified ? 'מסומנת ללמידה · תחזור לתרגול כשיהיו 200 בלמידה' : 'עוד לא נלמדה';
+    : classified ? 'מסומנת ללמידה · תיכנס לתרגול כשיתפנה מקום' : 'עוד לא נלמדה';
   knownBtn.textContent = known ? 'סימון כלא ידועה' : 'סימון כידועה';
   knownBtn.setAttribute('aria-pressed', known ? 'true' : 'false');
   // "Mark unknown" (user request, 26.10): an additive marker, never a quiz
@@ -1233,7 +1227,7 @@ function closeWordSheet() {
 // the word back into learning, due now, like the quiz's "לא יודע" button.
 // Reader "mark unknown" (user request, 26.10) mirrors the sort-mode left
 // swipe: a classification record ({u:1}), not a miss. No quiz stats, no band
-// answer; the word waits outside the pool until it fills (200 in learning). Tapping
+// answer; the word waits outside the pool until a slot opens. Tapping
 // again removes only the classification - learning history is never touched.
 function setBookWordClassified(unknown) {
   const item = wordSheetItem; if (!item) return;
@@ -1271,6 +1265,7 @@ function setWordKnown(item, known) {
     // Unmarking a learned word is additive, never a quiz mistake: the u flag
     // suppresses the learned status (word returns to practice, due now) while
     // every answer count and the streak stay exactly as they were.
+    if (isLearned(p)) p.queuedAt = now;
     p.u = 1; p.next = now;
   }
   p.last = now; // sync tiebreaker: most recently touched record wins
@@ -1285,7 +1280,7 @@ function setWordUnknown(item, unknown) {
   const p = rec(item.w), now = Date.now();
   if (unknown) {
     if (!isAttempted(p)) progress[item.w] = { r: 0, w: 0, s: 0, u: 1, last: now };
-    else { p.u = 1; p.next = now; p.last = now; progress[item.w] = p; }
+    else { if (isLearned(p)) p.queuedAt = now; p.u = 1; p.next = now; p.last = now; progress[item.w] = p; }
   } else {
     if (!isAttempted(p)) delete progress[item.w];
     else { delete p.u; p.last = now; progress[item.w] = p; }
