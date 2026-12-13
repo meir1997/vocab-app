@@ -2,8 +2,8 @@
 // graded yet, in order, without skipping. The queue has no band gate, no
 // session-length cap and no pool-admission check. Right swipe (or יודע) scores
 // like a correct answer; left swipe (or לא יודע) writes a classification
-// record ({u:1}), not a miss: the word waits outside the capped 200-word
-// learning pool until the pool fills; a full pool admits it first (book
+// record ({u:1}), not a miss: the word waits outside the capped 20-word
+// learning pool until a place opens (book
 // classified ahead of regular classified) ahead of the cycle.
 // Isolated synthetic state, no Firebase.
 'use strict';
@@ -165,14 +165,14 @@ async function gradeLeftClassifies() {
 
 async function noSkipWithFullPool() {
   const progress = {};
-  for (let rank = 1; rank <= 200; rank++) progress[byRank(rank).w] = learningRec(rank * 1000);
+  for (let rank = 1; rank <= 20; rank++) progress[byRank(rank).w] = learningRec(rank * 1000);
   const { context, page } = await isolatedPage(progress, { mode: 'sort', sortScope: 'all' });
   try {
     await page.locator('#startBtn').click();
     await page.waitForFunction(() => session.active);
     const result = await page.evaluate(() => ({ length: session.queue.length, first: session.queue[0].w, learning: learningCount() }));
     const expected = expectedAllQueue(progress);
-    assert.equal(result.learning, 200, 'pool is full');
+    assert.equal(result.learning, 20, 'pool is full');
     assert.equal(result.length, expected.length, 'a full pool never truncates the sort queue');
     assert.equal(result.first, expected[0], 'the first unsorted word is shown despite the full pool');
     await revealCard(page);
@@ -211,50 +211,9 @@ async function resumeAcrossSessions() {
 }
 
 async function admissionDeferralAndFullPool() {
-  // User rule (26.10): a classified "don't know" word returns only once there
-  // are 200 words in learning. While the pool fills, sessions introduce new
-  // words only, book series first - classified words wait, book or regular.
-  const room = {};
-  for (let rank = 1; rank <= 190; rank++) room[byRank(rank).w] = learningRec(rank * 1000);
-  room[byRank(5000).w] = { r: 0, w: 0, s: 0, u: 1, last: past };
-  const { context, page } = await isolatedPage(room, { mode: 'choice' });
-  try {
-    await page.locator('#startBtn').click();
-    await page.waitForFunction(() => session.active);
-    const queue = await page.evaluate(() => session.queue.map(item => item.w));
-    assert.ok(queue.every(w => bookWords.some(b => b.w === w)), 'the book series fills the session first');
-    assert.ok(!queue.includes(byRank(5000).w), 'a classified regular word waits while the pool fills');
-  } finally { await context.close(); }
-  // With the book series graded and the pool still short of 200, band-gated
-  // fresh words fill sessions - the classified regular word keeps waiting.
-  // (The seeded band is 3, so ranks 201-300 are the fresh band words here.)
-  const afterBook = {};
-  for (const b of bookWords) afterBook[b.w] = learnedRec();
-  for (let rank = 1; rank <= 190; rank++) afterBook[byRank(rank).w] = learningRec(rank * 1000);
-  afterBook[byRank(5000).w] = { r: 0, w: 0, s: 0, u: 1, last: past };
-  const secondRun = await isolatedPage(afterBook, { mode: 'choice' });
-  try {
-    await secondRun.page.locator('#startBtn').click();
-    await secondRun.page.waitForFunction(() => session.active);
-    const queue = await secondRun.page.evaluate(() => session.queue.map(item => item.w));
-    assert.ok(!queue.includes(byRank(5000).w), 'a classified regular word waits behind band-gated fresh words too');
-    assert.ok(queue.length > 0 && queue.every(w => { const v = allWords.find(x => x.w === w); return v && v.r >= 201 && v.r <= 300; }), 'band-gated fresh words fill the session instead');
-  } finally { await secondRun.context.close(); }
-  // A classified book word also waits behind fresh words while the pool fills.
-  const flaggedBook = {};
-  flaggedBook[byAnyRank(10050).w] = { r: 0, w: 0, s: 0, u: 1, last: past };
-  const thirdRun = await isolatedPage(flaggedBook, { mode: 'choice' });
-  try {
-    await thirdRun.page.locator('#startBtn').click();
-    await thirdRun.page.waitForFunction(() => session.active);
-    const queue = await thirdRun.page.evaluate(() => session.queue.map(item => item.w));
-    assert.ok(!queue.includes(byAnyRank(10050).w), 'a classified book word waits while the pool fills');
-    assert.ok(queue.length > 0, 'fresh words are offered instead');
-  } finally { await thirdRun.context.close(); }
-  // Full pool: practice admits the waiting classified words first, book
-  // classified ahead of regular classified, then cycles the pool.
+  // Even a classified word has to wait for a vacancy.
   const full = {};
-  for (let rank = 1; rank <= 200; rank++) full[byRank(rank).w] = learningRec(rank * 1000);
+  for (let rank = 1; rank <= 20; rank++) full[byRank(rank).w] = learningRec(rank * 1000);
   full[byRank(5000).w] = { r: 0, w: 0, s: 0, u: 1, last: past };
   full[byAnyRank(10060).w] = { r: 0, w: 0, s: 0, u: 1, last: past - 1000 };
   const second = await isolatedPage(full, { mode: 'choice' });
@@ -263,14 +222,26 @@ async function admissionDeferralAndFullPool() {
     await second.page.waitForFunction(() => session.active);
     const queue = await second.page.evaluate(() => session.queue.map(item => item.w));
     assert.equal(queue.length, 20, 'session length unchanged');
-    assert.equal(queue[0], byAnyRank(10060).w, 'a full pool admits the classified book word first');
-    assert.equal(queue[1], byRank(5000).w, 'classified regular words follow book classified');
-    // The admitted classified words are part of the session: the full-pool
-    // skip that removes unadmitted new words never touches them.
-    const kept = await second.page.evaluate(() => { skipUnadmittedQuestions(); return session.queue.slice(0, 2).map(item => item.w); });
-    assert.deepEqual(kept, [byAnyRank(10060).w, byRank(5000).w], 'the full-pool skip keeps admitted classified words');
+    assert.ok(!queue.includes(byAnyRank(10060).w) && !queue.includes(byRank(5000).w));
+    const next = await second.page.evaluate(() => {
+      const [first, second] = buildQueue();
+      session.queue.unshift(vocab.find(v => v.r === 10060));
+      skipUnadmittedQuestions();
+      const kept = session.queue[0].w === first.w;
+      setWordKnown(first, true);
+      const one = buildQueue().map(v => v.w);
+      markWord(one[0], false);
+      const fullAgain = learningCount();
+      setWordKnown(second, true);
+      return { kept, one, fullAgain, replacement: buildQueue()[0].w };
+    });
+    assert.ok(next.kept);
+    assert.equal(next.one[0], byAnyRank(10060).w);
+    assert.ok(!next.one.includes(byRank(5000).w));
+    assert.equal(next.fullAgain, 20);
+    assert.equal(next.replacement, byRank(5000).w);
   } finally { await second.context.close(); }
-  console.log('PASS admission: classified words wait while the pool fills (new words only, book first); a full pool admits them first, book classified leading, skip-exempt');
+  console.log('PASS admission: one classified word per vacancy, book first');
 }
 
 async function defaultScopeIsAllRankOrder() {
