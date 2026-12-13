@@ -471,16 +471,16 @@ async function preservedLearningRules() {
       bands = { current: 3, recent: [], thousandRecent: [] };
       progress = Object.fromEntries(vocab.slice(0, 200).map(item => [item.w, { r: 0, w: 1, s: 0, next: 0 }]));
       const fullQueue = buildQueue();
-      const fullCap = learningCount() === 200 && fullQueue.length === 20 && fullQueue.every(item => !!progress[item.w]);
+      const fullCap = learningCount() === 20 && fullQueue.length === 20 && fullQueue.every(item => !!progress[item.w]);
       const fullNoSideEffects = Object.keys(progress).length === 200;
-      progress = Object.fromEntries(vocab.slice(0, 199).map(item => [item.w, { r: 0, w: 1, s: 0, next: Date.now() + DAY }]));
+      progress = Object.fromEntries(vocab.slice(0, 19).map(item => [item.w, { r: 0, w: 1, s: 0, next: Date.now() + DAY }]));
       const oneSlotQueue = buildQueue();
-      const noReservedSlots = oneSlotQueue.length === 20 && oneSlotQueue.every(item => !progress[item.w]) && learningCount() === 199;
+      const noReservedSlots = oneSlotQueue.length === 20 && oneSlotQueue.filter(item => !progress[item.w]).length === 1 && learningCount() === 19;
       return { sixStays, sevenAdvances, noUnseenProgress, levelBounds, thousandAdvances, otherThousandIgnored, fullCap, fullNoSideEffects, noReservedSlots };
     });
     assert.deepEqual(result, Object.fromEntries(Object.keys(result).map(key => [key, true])));
   } finally { await context.close(); }
-  console.log('PASS 100-word levels, 7/10 threshold, 70/100 thousand skip, untouched unseen progress, 200-word learning cap');
+  console.log('PASS 100-word levels, 7/10 threshold, 70/100 thousand skip, untouched unseen progress, 20-word learning cap');
 }
 
 async function libraryCategoryPicker() {
